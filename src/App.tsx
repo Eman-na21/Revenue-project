@@ -1,10 +1,10 @@
 import { FormEvent, useEffect, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { BarChart3, Bell, Building2, CalendarDays, Camera, Check, ClipboardCheck, ClipboardList, Download, FileText, Globe, Home, KeyRound, LogOut, Menu, MessageSquareText, MoreHorizontal, Plus, Receipt, Search, Settings2, Settings, ShieldCheck, Target, UserRound, Users, X } from 'lucide-react';
+import { BarChart3, Bell, BookOpen, Building2, CalendarDays, Camera, Check, ClipboardCheck, ClipboardList, Download, FileText, Globe, Home, KeyRound, LogOut, Menu, MessageSquareText, MoreHorizontal, Plus, Receipt, Search, Settings2, Settings, ShieldCheck, Target, UserRound, Users, X } from 'lucide-react';
 import {
   Agent, Category, Collection, Recommendation, Session, Tab, compact, etb,
-  formatDayLabel, isoToday, todayISO, currentDateLabel, currentMonth, currentYear, fiscalYearLabel,
+  formatDayLabel, isoToday, todayISO, officeDateOf, currentDateLabel, currentMonth, currentYear, fiscalYearLabel,
   initialsOf, normalizeCategory, normalizeRoyaltyType, bucketTotals, bucketOf, collectionLabel,
 } from '@/types';
 import { LangProvider, useLang } from '@/i18n';
@@ -27,6 +27,8 @@ import { AdminOffice } from '@/components/AdminOffice';
 import { OfficeBreakdown, OfficeKpiRow, OfficeTotalBanner, SourceHeading, agentSourceColor } from '@/components/OfficeOverview';
 import { CODE_COLUMNS, NewOfficeCorrectionInput, OFFICE_CORRECTION_COLUMNS, OfficeAccountant, OfficeCorrection, OfficeCorrectionRow, OfficeRevenue, OfficeRevenueRow, RevenueCode, RevenueCodeRow, fetchAllOffice, officeTotals, rowToAccountant, rowToCode, rowToOffice, rowToOfficeCorrection } from '@/office';
 import { AdminOfficeCorrections } from '@/components/AdminOfficeCorrections';
+import { AdminReceiptPads } from '@/components/AdminReceiptPads';
+import { NewReceiptPadInput, PAD_COLUMNS, ReceiptPad, ReceiptPadRow, rowToPad } from '@/receiptPads';
 
 /* ---------- Shared normalization helpers ---------- */
 
@@ -104,7 +106,8 @@ function rowToCollection(item: CollectionRow): Collection {
     // receipt_paths is the list; receipt_path is the old single-photo column (kept as a fallback)
     receiptPaths: item.receipt_paths?.length ? item.receipt_paths : item.receipt_path ? [item.receipt_path] : [],
     notes: item.notes ?? '',
-    date: String(rawDate).trim().split('T')[0],
+    // The office works in Addis Ababa time: a record saved at 00:30 there must count for THAT day, not the UTC day before.
+    date: officeDateOf(String(rawDate)),
   };
 }
 
@@ -194,6 +197,7 @@ function AppInner() {
   const [codes, setCodes] = useState<RevenueCode[]>([]);
   const [accountant, setAccountant] = useState<OfficeAccountant | null>(null);
   const [officeCorrections, setOfficeCorrections] = useState<OfficeCorrection[]>([]);
+  const [pads, setPads] = useState<ReceiptPad[]>([]);
 
   /* 1. Restore the saved Supabase sign-in when the app opens */
   useEffect(() => {
@@ -240,6 +244,7 @@ function AppInner() {
       setCodes([]);
       setAccountant(null);
       setOfficeCorrections([]);
+      setPads([]);
       setDataReady(false);
       return;
     }
@@ -339,8 +344,22 @@ function AppInner() {
           }
         }
 
+        // Receipt pads: the administrator only (the database refuses everybody else).
+        // If 012_receipt_pads.sql has not been run yet, the rest of the app still works.
+        let padRows: ReceiptPadRow[] = [];
+        if (session.role === 'admin') {
+          try {
+            const result = await sb.from('receipt_pads').select(PAD_COLUMNS).order('issued_date', { ascending: false });
+            if (result.error) console.warn('Receipt pads are not available:', result.error.message);
+            else padRows = (result.data ?? []) as unknown as ReceiptPadRow[];
+          } catch (err) {
+            console.warn('Receipt pads are not available:', err);
+          }
+        }
+
         if (cancelled) return;
 
+        setPads(padRows.map(rowToPad));
         setAgents(((profilesResult.data ?? []) as ProfileRow[]).map(profileToAgent));
         setCollections(collectionRows.map(rowToCollection));
         setRecommendations(((recommendationsResult.data ?? []) as RecommendationRow[]).map(rowToRecommendation));
@@ -488,6 +507,40 @@ function AppInner() {
   };
 
   /** Saves the recommendation in the database (it used to live only in the browser). Throws on failure. */
+  /** The administrator records a receipt pad given to an agent. Throws on failure. */
+  const handleAddPad = async (inputs: NewReceiptPadInput[]) => {
+    if (!supabase) throw new Error('Database connection is not configured.');
+    if (inputs.length === 0) return;
+    // One request for all pads: either every pad is saved, or none.
+    const { data, error } = await supabase
+      .from('receipt_pads')
+      .insert(
+        inputs.map((input) => ({
+          agent_id: input.agentId,
+          pad_count: input.count,
+          start_number: input.startNumber,
+          issued_date: input.issuedDate,
+          notes: input.notes || null,
+        })),
+      )
+      .select(PAD_COLUMNS);
+    if (error) throw error;
+    const saved = ((data ?? []) as unknown as ReceiptPadRow[]).map(rowToPad);
+    setPads((current) => {
+      const known = new Set(current.map((item) => item.id));
+      return [...saved.filter((item) => !known.has(item.id)), ...current];
+    });
+  };
+
+  /** The administrator deletes a pad record that was entered by mistake. Throws on failure. */
+  const handleDeletePad = async (id: string) => {
+    if (!supabase) throw new Error('Database connection is not configured.');
+    const { data, error } = await supabase.from('receipt_pads').delete().eq('id', id).select('id');
+    if (error) throw error;
+    if (!data || data.length === 0) throw new Error('The record could not be deleted (no permission).');
+    setPads((current) => current.filter((item) => item.id !== id));
+  };
+
   const handleSaveRecommendation = async (recommendation: Recommendation) => {
     if (!supabase) throw new Error('Database connection is not configured.');
     const { data, error } = await supabase
@@ -650,6 +703,9 @@ function AppInner() {
       codes={codes}
       accountant={accountant}
       onSaveOfficePlan={handleSaveOfficePlan}
+      pads={pads}
+      onAddPad={handleAddPad}
+      onDeletePad={handleDeletePad}
       officeCorrections={officeCorrections}
       onSubmitOfficeCorrection={handleSubmitOfficeCorrection}
       onDecideOfficeCorrection={handleDecideOfficeCorrection}
@@ -823,6 +879,9 @@ type ShellProps = {
   codes: RevenueCode[];
   accountant: OfficeAccountant | null;
   onSaveOfficePlan: (daily: number) => Promise<void>;
+  pads: ReceiptPad[];
+  onAddPad: (inputs: NewReceiptPadInput[]) => Promise<void>;
+  onDeletePad: (id: string) => Promise<void>;
   officeCorrections: OfficeCorrection[];
   onSubmitOfficeCorrection: (input: NewOfficeCorrectionInput) => Promise<void>;
   onDecideOfficeCorrection: (id: string, decision: 'approve' | 'reject', note: string) => Promise<void>;
@@ -885,7 +944,7 @@ function NotificationBell({ agents, collections, isAdmin, agentId }: { agents: A
   );
 }
 
-function Shell({ session, agents, collections, setAgents, setCollections, recommendations, onSaveRecommendation, corrections, onSubmitCorrection, onDecideCorrection, office, setOffice, codes, accountant, onSaveOfficePlan, officeCorrections, onSubmitOfficeCorrection, onDecideOfficeCorrection, onLogout }: ShellProps) {
+function Shell({ session, agents, collections, setAgents, setCollections, recommendations, onSaveRecommendation, corrections, onSubmitCorrection, onDecideCorrection, office, setOffice, codes, accountant, onSaveOfficePlan, pads, onAddPad, onDeletePad, officeCorrections, onSubmitOfficeCorrection, onDecideOfficeCorrection, onLogout }: ShellProps) {
   const { t, lang } = useLang();
   const isAccountant = session.role === 'accountant';
   const [tab, setTab] = useState<Tab>(isAccountant ? 'accHome' : session.role !== 'agent' ? 'overview' : 'entry');
@@ -903,6 +962,7 @@ function Shell({ session, agents, collections, setAgents, setCollections, recomm
     { id: 'office', label: lang === 'am' ? 'የቢሮ ገቢ' : 'Office revenue', icon: Building2 },
     { id: 'reports', label: t('monthlyReports'), icon: FileText },
     { id: 'recommendations', label: t('recommendations'), icon: MessageSquareText },
+    { id: 'pads', label: lang === 'am' ? 'የደረሰኝ ፓዶች' : 'Receipt pads', icon: BookOpen },
     { id: 'corrections', label: lang === 'am' ? 'የእርማት ጥያቄዎች' : 'Corrections', icon: ClipboardCheck },
     { id: 'settings', label: t('settings'), icon: Settings },
   ];
@@ -1032,6 +1092,8 @@ function Shell({ session, agents, collections, setAgents, setCollections, recomm
               <AdminOverview agents={agents} collections={collections} office={office} codes={codes} accountant={accountant} onNavigate={go} canManageAgents={isAdmin} />
             ) : tab === 'office' ? (
               <AdminOffice office={office} codes={codes} accountant={accountant} canEditPlan={isAdmin} onSavePlan={onSaveOfficePlan} />
+            ) : tab === 'pads' && isAdmin ? (
+              <AdminReceiptPads agents={agents} collections={collections} pads={pads} onAdd={onAddPad} onDelete={onDeletePad} />
             ) : tab === 'agents' ? (
               <AgentManagement agents={agents} setAgents={setAgents} collections={collections} />
             ) : tab === 'corrections' ? (
@@ -2013,7 +2075,7 @@ function downloadAllAgentsExcel(
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 /* ---------- Reports Component (Strict Date Range & Format Handling) ---------- */

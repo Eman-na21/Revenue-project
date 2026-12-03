@@ -1,6 +1,6 @@
 export type Role = 'admin' | 'vice_admin' | 'agent' | 'accountant';
 export type Category = 'Chat' | 'Royalty' | 'Trade Revenue' | 'Other Revenue';
-export type Tab = 'overview' | 'agents' | 'reports' | 'recommendations' | 'entry' | 'collect' | 'history' | 'settings' | 'corrections' | 'office' | 'accHome' | 'accEntry' | 'accHistory';
+export type Tab = 'overview' | 'agents' | 'reports' | 'recommendations' | 'entry' | 'collect' | 'history' | 'settings' | 'corrections' | 'office' | 'pads' | 'accHome' | 'accEntry' | 'accHistory';
 
 export type Agent = {
   id: string; // = Supabase profile / auth user UUID
@@ -141,6 +141,26 @@ export const todayISO = (): string => {
     month: '2-digit',
     day: '2-digit',
   }).formatToParts(new Date());
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+};
+
+/**
+ * The office date (YYYY-MM-DD, Addis Ababa time) of a database timestamp.
+ * A plain date ("2026-11-24") is returned as it is. A timestamp such as "2026-11-23T21:30:00+00:00"
+ * (= 00:30 on the 24th in Addis Ababa) becomes "2026-11-24" (NOT the UTC date "2026-11-23").
+ */
+export const officeDateOf = (value: string): string => {
+  const text = String(value ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return text.split('T')[0];
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: OFFICE_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(parsed);
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
   return `${get('year')}-${get('month')}-${get('day')}`;
 };

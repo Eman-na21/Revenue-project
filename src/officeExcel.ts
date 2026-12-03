@@ -114,5 +114,6 @@ export function downloadOfficeExcel(items: OfficeRevenue[], codes: RevenueCode[]
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  // Revoke later: revoking at once can cancel the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
